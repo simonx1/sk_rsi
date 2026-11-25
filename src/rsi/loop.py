@@ -224,29 +224,40 @@ def _mark_pull_requests(proj: projects.Project, memory: dict) -> bool:
 
     Only for an external project: its edits reach the base branch only through those pull requests,
     so an attempt the memory calls accepted may never have been merged. A merged one is not asked again.
+    A stacked pull request holds every earlier edit of its run, so when it is merged, so are they.
     """
     if not proj.external:
         return False
     attempts = {(a["run"], a["round"]): a for p in memory["problems"] for a in p["attempts"]}
     wanted: dict[tuple[str, int], str] = {}
+    stacked: dict[str, list[tuple[int, str]]] = {}  # run -> (round, url) of its stacked pull requests
     for st in _runs(proj.layout):
         promoted = st.promoted or {}
         if promoted.get("url"):  # one pull request for the whole run
             opened = [(key, promoted["url"]) for key in attempts if key[0] == st.run]
         else:
-            opened = [((st.run, r.get("round")), r.get("url")) for r in promoted.get("prs") or []
-                      if isinstance(r, dict)]
+            records = [r for r in promoted.get("prs") or [] if isinstance(r, dict) and r.get("url")]
+            opened = [((st.run, r.get("round")), r["url"]) for r in records]
+            stacked[st.run] = sorted((r["round"], r["url"]) for r in records
+                                     if r.get("stacked") and isinstance(r.get("round"), int))
         for key, url in opened:
             attempt = attempts.get(key)
-            if url and attempt is not None and (attempt.get("pull_request") or {}).get("state") != "merged":
+            if attempt is not None and (attempt.get("pull_request") or {}).get("state") != "merged":
                 wanted[key] = url
     states, problem = promote_mod.pull_request_states(proj.repo, sorted(set(wanted.values())))
     if problem:
         _say(f"warning: could not read the state of {problem}; the memory does not say whether those "
              "edits were merged")
+    merged = {url for url, state in states.items() if state == "merged"}
+    merged |= {a["pull_request"]["url"] for a in attempts.values()
+               if (a.get("pull_request") or {}).get("state") == "merged"}
     changed = False
-    for (run, round_no), url in sorted(wanted.items()):
-        if url in states:
+    for (run, round_no), url in sorted(wanted.items(), key=lambda item: (item[0][0], str(item[0][1]))):
+        through = next((later for r, later in stacked.get(run, [])
+                        if isinstance(round_no, int) and r > round_no and later in merged), None)
+        if states.get(url) != "merged" and through:
+            changed = sim.set_pull_request(memory, run, round_no, through, "merged") or changed
+        elif url in states:
             changed = sim.set_pull_request(memory, run, round_no, url, states[url]) or changed
     return changed
 

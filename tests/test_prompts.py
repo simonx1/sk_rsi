@@ -35,6 +35,8 @@ class ProposerPromptTest(unittest.TestCase):
         self.assertIn("`pull_request`", text)
         self.assertIn("`merged`", text)
         self.assertIn("is not in the code", text)
+        self.assertIn("a later one of the same run that contained it", text)
+        self.assertIn("unless this run started from a branch that has it", text)
 
     def test_carries_all_eight_rules(self):
         text = self.build()

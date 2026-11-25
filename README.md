@@ -249,7 +249,9 @@ beside it, the loop commits nothing of its own, and the run branch holds only th
 memory is one file for all runs of the project, whether or not their edits were merged. So that the
 agents know which, each run starts by asking `gh pr view` what became of the pull requests earlier runs
 opened, and records it on each kept attempt as `"pull_request": {"url", "state"}`: `merged`, `closed`
-or `open`. A merged one is not asked again. When `gh` is missing or fails, the run warns and goes on.
+or `open`. A stacked pull request holds the earlier edits of its run, so when it is merged they count
+as merged through it. A merged one is not asked again. When `gh` is missing or fails, the run warns and
+goes on.
 
 **One pull request per edit.** With `mode = "per_edit"` each accepted edit gets its own branch,
 `<branch_prefix><run>-r<round>`, and pull request. The edit is cherry-picked onto the commit the run

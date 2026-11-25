@@ -386,7 +386,10 @@ states = json.loads(os.environ.get("GH_STATES", "{}"))
 if args[:2] != ["pr", "view"] or args[3:] != ["--json", "state"] or args[2] not in states:
     sys.stderr.write("HTTP 502: Bad Gateway\\n")
     sys.exit(1)
-print(states[args[2]])
+if states[args[2]] == "<not utf-8>":
+    sys.stdout.buffer.write(b'\\xff\\xfe{}\\n')
+else:
+    print(states[args[2]])
 '''
 
 U1, U2, U3, U4 = (f"https://example.test/pull/{n}" for n in (1, 2, 3, 4))
@@ -417,6 +420,12 @@ class PullRequestStateTest(unittest.TestCase):
         self.assertEqual(states, {U1: "merged"})
         self.assertIn(U2, problem)
         self.assertIn("3 of 4", problem)
+
+    def test_output_that_is_not_utf8_is_a_problem(self):
+        states, problem = self.ask({U1: "<not utf-8>", U2: '{"state": "MERGED"}'}, [U1, U2])
+        self.assertEqual(states, {U2: "merged"})
+        self.assertIn(U1, problem)
+        self.assertIn("1 of 2", problem)
 
     def test_nothing_to_ask_calls_nothing(self):
         self.assertEqual(self.ask({}, []), ({}, None))

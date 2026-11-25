@@ -322,6 +322,26 @@ class PullRequestMarksTest(ToyCase):
         attempt = self.memory["problems"][0]["attempts"][1]
         self.assertEqual(attempt["pull_request"], {"url": U2, "state": "closed"})
 
+    def test_a_merged_stacked_pull_request_merges_the_earlier_edits_of_its_run(self):
+        # A stacked branch is the edit's own commit on the run branch, so it holds every earlier edit of the run.
+        u5, u6, u7 = (f"https://example.test/pull/{n}" for n in (5, 6, 7))
+        self.save_run("20261122-0900", {"prs": [{"round": 0, "url": u5, "stacked": False},
+                                                {"round": 2, "url": u6, "stacked": True},
+                                                {"round": 3, "url": u7, "stacked": True}]})
+        for round_no in (0, 2, 3):
+            sim.record_attempt(self.memory, {"new": "slow"}, {"run": "20261122-0900", "round": round_no})
+        answers = json.loads(os.environ["GH_STATES"])
+        answers.update({u5: '{"state": "CLOSED"}', u6: '{"state": "MERGED"}', u7: '{"state": "OPEN"}'})
+        with mock.patch.dict(os.environ, {"GH_STATES": json.dumps(answers)}):
+            loop._mark_pull_requests(self.proj(), self.memory)
+            marks = {a["round"]: a["pull_request"] for p in self.memory["problems"] for a in p["attempts"]
+                     if a["run"] == "20261122-0900"}
+            self.assertEqual(marks, {0: {"url": u6, "state": "merged"}, 2: {"url": u6, "state": "merged"},
+                                     3: {"url": u7, "state": "open"}})
+            self.calls.unlink()
+            loop._mark_pull_requests(self.proj(), self.memory)
+        self.assertNotIn(u5, self.asked())   # merged through the stacked one: not asked again
+
     def test_a_merged_pull_request_is_not_asked_again(self):
         loop._mark_pull_requests(self.proj(), self.memory)
         self.calls.unlink()

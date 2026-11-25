@@ -347,7 +347,7 @@ def pull_request_states(project: Path, urls: list[str]) -> tuple[dict[str, str],
         try:
             done = subprocess.run(["gh", "pr", "view", url, "--json", "state"], cwd=str(project),
                                   capture_output=True, text=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:  # ValueError: output not UTF-8
             first = first or f"{url}: {error}"
             continue
         state = None
