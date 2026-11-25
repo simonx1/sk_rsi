@@ -1,13 +1,16 @@
+import json
 import os
 import time
 import unittest
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
+from unittest import mock
 
-from rsi import config, loop, workspace
+from rsi import config, loop, sim, workspace
 from rsi.state import Layout, LockError, RunState
 from tests.helpers import git
+from tests.test_promote import U1, U2, U3
 from tests.toy import ToyCase
 
 
@@ -267,3 +270,75 @@ class StartTest(ToyCase):
         git(project, "checkout", "-q", "main")
         st = loop.run(project, rounds=0, from_ref="experiment")
         self.assertEqual((st.base_ref, st.scores), ("experiment", [50.0]))
+
+
+class PullRequestMarksTest(ToyCase):
+    """At the start of a run: what became of the pull requests that earlier runs opened."""
+
+    def setUp(self):
+        super().setUp()
+        from tests.test_promote import FAKE_GH_VIEW
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text(FAKE_GH_VIEW)
+        (bin_dir / "gh").chmod(0o755)
+        self.calls = self.tmp / "calls.jsonl"
+        self.enterContext(mock.patch.dict(os.environ, {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_CALLS": str(self.calls),
+            "GH_STATES": json.dumps({U1: '{"state": "MERGED"}', U2: '{"state": "CLOSED"}', U3: '{"state": "OPEN"}'})}))
+        self.layout = Layout("toy")
+        self.save_run("20261120-0900", {"prs": [{"round": 0, "url": U1}, {"round": 1, "url": U2},
+                                                {"round": 2, "skipped": "gh is not installed"}]})
+        self.save_run("20261121-0900", {"url": U3, "draft": True})   # one pull request for the whole run
+        self.memory = sim.empty()
+        for run, round_no in (("20261120-0900", 0), ("20261120-0900", 1), ("20261120-0900", 2),
+                              ("20261121-0900", 0), ("20261121-0900", 1), ("20261119-0900", 0)):
+            sim.record_attempt(self.memory, {"new": "slow"}, {"run": run, "round": round_no})
+
+    def save_run(self, run, promoted):
+        st = RunState(run=run, project=str(self.tmp), branch=f"rsi/{run}", base_ref="main", config={},
+                      benchmark="toy-v1", rounds=3, evolve_ids=[], heldout_ids=[],
+                      start_sha="a", current_sha="b", eval_sha="b", status="done")
+        st.promoted = promoted
+        path = self.layout.run(run).state_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        st.save(path)
+
+    def proj(self, external=True):
+        return SimpleNamespace(repo=self.tmp, layout=self.layout, external=external)
+
+    def marks(self):
+        return {(a["run"], a["round"]): (a.get("pull_request") or {}).get("state")
+                for p in self.memory["problems"] for a in p["attempts"]}
+
+    def asked(self):
+        return [json.loads(line)[2] for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def test_each_kept_edit_gets_its_pull_requests_state(self):
+        self.assertTrue(loop._mark_pull_requests(self.proj(), self.memory))
+        self.assertEqual(self.marks(), {
+            ("20261120-0900", 0): "merged", ("20261120-0900", 1): "closed", ("20261120-0900", 2): None,
+            ("20261121-0900", 0): "open", ("20261121-0900", 1): "open", ("20261119-0900", 0): None})
+        attempt = self.memory["problems"][0]["attempts"][1]
+        self.assertEqual(attempt["pull_request"], {"url": U2, "state": "closed"})
+
+    def test_a_merged_pull_request_is_not_asked_again(self):
+        loop._mark_pull_requests(self.proj(), self.memory)
+        self.calls.unlink()
+        self.assertFalse(loop._mark_pull_requests(self.proj(), self.memory))
+        self.assertEqual(sorted(self.asked()), [U2, U3])
+
+    def test_an_in_repo_project_is_left_alone(self):
+        self.assertFalse(loop._mark_pull_requests(self.proj(external=False), self.memory))
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(set(self.marks().values()), {None})
+
+    def test_a_failing_gh_warns_and_marks_what_it_could_read(self):
+        said = []
+        with mock.patch.dict(os.environ, {"GH_STATES": json.dumps({U1: '{"state": "MERGED"}'})}), \
+                mock.patch.object(loop, "_say", said.append):
+            self.assertTrue(loop._mark_pull_requests(self.proj(), self.memory))
+        self.assertEqual(self.marks()[("20261120-0900", 0)], "merged")
+        self.assertEqual(self.marks()[("20261120-0900", 1)], None)
+        (warning,) = said
+        self.assertTrue(warning.startswith("warning: could not read the state of 2 of 3 pull requests"), warning)

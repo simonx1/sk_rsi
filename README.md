@@ -246,7 +246,10 @@ flaky failure of the baseline does not make every candidate look better.
 **Files outside the repository.** `rsi init --external` writes the config to
 `~/.rsi/<name>/config.toml` with `repo` set. The memory (`sim.json`) and the log (`log.md`) then live
 beside it, the loop commits nothing of its own, and the run branch holds only the accepted edits. The
-memory is one file for all runs of the project, whether or not their edits were merged.
+memory is one file for all runs of the project, whether or not their edits were merged. So that the
+agents know which, each run starts by asking `gh pr view` what became of the pull requests earlier runs
+opened, and records it on each kept attempt as `"pull_request": {"url", "state"}`: `merged`, `closed`
+or `open`. A merged one is not asked again. When `gh` is missing or fails, the run warns and goes on.
 
 **One pull request per edit.** With `mode = "per_edit"` each accepted edit gets its own branch,
 `<branch_prefix><run>-r<round>`, and pull request. The edit is cherry-picked onto the commit the run

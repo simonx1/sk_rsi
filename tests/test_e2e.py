@@ -866,10 +866,12 @@ class LimitsTest(ToyCase):
 
 
 class PerEditE2ETest(ToyCase):
-    def test_a_run_ends_with_one_pull_request_per_accepted_edit(self):
+    PER_EDIT = '[promotion]\nmode = "per_edit"\ndraft = true'
+
+    def per_edit_project(self):
+        """An external toy with a remote and a gh that keeps the pull requests it opens in prs.json."""
         from tests.test_promote import FAKE_GH_STATEFUL
-        project = self.make_toy(external=True, metrics=True, tasks_extra="paired = true",
-                                tail='[promotion]\nmode = "per_edit"\ndraft = true')
+        project = self.make_toy(external=True, metrics=True, tasks_extra="paired = true", tail=self.PER_EDIT)
         remote = self.tmp / "remote.git"
         git(self.tmp, "init", "-q", "--bare", str(remote))
         git(project, "remote", "add", "origin", str(remote))
@@ -878,8 +880,40 @@ class PerEditE2ETest(ToyCase):
         (bin_dir / "gh").write_text(FAKE_GH_STATEFUL)
         (bin_dir / "gh").chmod(0o755)
         prs = self.tmp / "prs.json"
-        os.environ.update(PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", GH_PRS=str(prs),
-                          GH_CALLS=str(self.tmp / "gh-calls.jsonl"))
+        self.enterContext(mock.patch.dict(os.environ, {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_PRS": str(prs),
+            "GH_CALLS": str(self.tmp / "gh-calls.jsonl")}))
+        return project, remote, prs
+
+    def test_the_next_run_records_which_pull_requests_were_merged(self):
+        project, _, prs = self.per_edit_project()
+        first = loop.run(project)
+        opened = json.loads(prs.read_text())
+        opened[0]["state"], opened[1]["state"] = "MERGED", "CLOSED"
+        prs.write_text(json.dumps(opened))
+        self.write_config(project, external=True, rounds=0, tasks_extra="paired = true", tail=self.PER_EDIT)
+        loop.run(project)
+        memory = json.loads((self.home / "toy" / "sim.json").read_text())
+        marks = sorted((a["round"], a.get("pull_request")) for p in memory["problems"] for a in p["attempts"]
+                       if a["run"] == first.run)
+        self.assertEqual(marks, [(0, {"url": "https://example.test/pull/1", "state": "merged"}),
+                                 (1, {"url": "https://example.test/pull/2", "state": "closed"})])
+
+    def test_a_failing_gh_does_not_stop_the_next_run(self):
+        project, _, prs = self.per_edit_project()
+        loop.run(project)
+        self.write_config(project, external=True, rounds=0, tasks_extra="paired = true", tail=self.PER_EDIT)
+        import contextlib, io
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"GH_VIEW_FAILS": "1"}), contextlib.redirect_stderr(out):
+            second = loop.run(project)
+        self.assertEqual(second.status, "done")
+        self.assertIn("warning: could not read the state of 2 of 2 pull requests", out.getvalue())
+        memory = json.loads((self.home / "toy" / "sim.json").read_text())
+        self.assertFalse(any("pull_request" in a for p in memory["problems"] for a in p["attempts"]))
+
+    def test_a_run_ends_with_one_pull_request_per_accepted_edit(self):
+        project, remote, prs = self.per_edit_project()
 
         st = loop.run(project)
         self.assertEqual(st.scores, [33.33, 66.67, 83.33])

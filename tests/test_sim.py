@@ -162,3 +162,34 @@ class RenderTest(unittest.TestCase):
         text = sim.render_text(memory)
         self.assertIn("    expected rules +100.00%; measured rules +100.00%, labels +0.00%", text)
         self.assertIn("    measured wall_s -25.00%", text)
+
+
+class PullRequestTest(unittest.TestCase):
+    URL = "https://example.test/pull/2"
+
+    def memory(self):
+        memory = sim.empty()
+        sim.record_attempt(memory, {"new": "too few workers"}, attempt(run="r1", round_no=0))
+        sim.record_attempt(memory, {"id": "P1"}, attempt(run="r1", round_no=1))
+        return memory
+
+    def test_an_attempt_is_marked_once(self):
+        memory = self.memory()
+        self.assertTrue(sim.set_pull_request(memory, "r1", 1, self.URL, "closed"))
+        self.assertFalse(sim.set_pull_request(memory, "r1", 1, self.URL, "closed"))
+        self.assertFalse(sim.set_pull_request(memory, "r9", 0, self.URL, "merged"))
+        first, second = memory["problems"][0]["attempts"]
+        self.assertNotIn("pull_request", first)
+        self.assertEqual(second["pull_request"], {"url": self.URL, "state": "closed"})
+        self.assertTrue(sim.set_pull_request(memory, "r1", 1, self.URL, "merged"))
+        self.assertEqual(second["pull_request"]["state"], "merged")
+
+    def test_render_says_what_became_of_each_pull_request(self):
+        memory = self.memory()
+        sim.set_pull_request(memory, "r1", 0, "https://example.test/pull/1", "merged")
+        sim.set_pull_request(memory, "r1", 1, self.URL, "closed")
+        text = sim.render_text(memory)
+        self.assertIn("    pull request https://example.test/pull/1: merged", text)
+        self.assertIn(f"    pull request {self.URL}: closed without merging", text)
+        sim.set_pull_request(memory, "r1", 1, self.URL, "open")
+        self.assertIn(f"    pull request {self.URL}: open, not merged yet", sim.render_text(memory))

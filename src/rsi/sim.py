@@ -5,7 +5,9 @@ Shape (Yu et al., arXiv:2611.18856, Appendix D.3, with additions):
     {"next_id": int, "carried_from": [hop], "aliases": {old_id: id},
      "problems": [{"id", "name", "opened_round", "opened_run", "attempts": [attempt]}]}
 
-Only the framework writes this file. Attempts are appended, never deleted.
+Only the framework writes this file. Attempts are appended, never deleted. The one later change to an
+attempt is its "pull_request": {"url", "state"}, for a project whose edits reach the base branch only
+through pull requests: whether that pull request was merged, closed, or is still open.
 """
 
 from __future__ import annotations
@@ -110,6 +112,22 @@ def merge(memory: dict, src: str, dst: str) -> None:
     memory["aliases"][src_id] = dst_id
 
 
+PULL_REQUEST_WORDS = {"merged": "merged", "closed": "closed without merging", "open": "open, not merged yet"}
+
+
+def set_pull_request(memory: dict, run: str, round_no: int, url: str, state: str) -> bool:
+    """Record what became of the pull request of the attempt from `run`, round `round_no`. True if it changed."""
+    for p in memory["problems"]:
+        for a in p["attempts"]:
+            if a["run"] == run and a["round"] == round_no:
+                mark = {"url": url, "state": state}
+                if a.get("pull_request") == mark:
+                    return False
+                a["pull_request"] = mark
+                return True
+    return False
+
+
 def add_hop(memory: dict, hop: dict) -> None:
     memory["carried_from"].append(hop)
 
@@ -156,6 +174,9 @@ def render_text(memory: dict) -> str:
                      for key, label in (("expected", "expected"), ("observed", "measured")) if a.get(key)]
             if parts:
                 lines.append("    " + "; ".join(parts))
+            pr = a.get("pull_request")
+            if pr:
+                lines.append(f"    pull request {pr['url']}: {PULL_REQUEST_WORDS.get(pr['state'], pr['state'])}")
     for old, new in memory["aliases"].items():
         lines.append(f"{old} was merged into {new}")
     return "\n".join(lines).strip()

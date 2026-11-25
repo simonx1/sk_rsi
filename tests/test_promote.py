@@ -175,6 +175,12 @@ elif args[:2] == ["pr", "create"]:
           "url": "https://example.test/pull/%d" % (len(prs) + 1)}
     json.dump(prs + [pr], open(store, "w"))
     print(pr["url"])
+elif args[:2] == ["pr", "view"]:
+    found = [p for p in prs if p["url"] == args[2]]
+    if os.environ.get("GH_VIEW_FAILS") or not found:
+        sys.stderr.write("HTTP 502: Bad Gateway\\n")
+        sys.exit(1)
+    print(json.dumps({"state": found[0]["state"]}))
 '''
 
 RUN = "20261120-0900"
@@ -368,3 +374,54 @@ class PerEditTest(unittest.TestCase):
         self.assertNotIn("Merge them first", first)
         unpaired = promote.edit_body(self.st, replace(self.cfg, paired=False), self.memory, log[0], earlier=[], stacked=False)
         self.assertIn("Each side: 4 runs per task. The baseline was measured before round 0.", unpaired)
+
+
+# A gh that answers `pr view <url> --json state` from $GH_STATES (url -> printed text) and logs each call.
+FAKE_GH_VIEW = '''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["GH_CALLS"], "a") as fh:
+    fh.write(json.dumps(args) + "\\n")
+states = json.loads(os.environ.get("GH_STATES", "{}"))
+if args[:2] != ["pr", "view"] or args[3:] != ["--json", "state"] or args[2] not in states:
+    sys.stderr.write("HTTP 502: Bad Gateway\\n")
+    sys.exit(1)
+print(states[args[2]])
+'''
+
+U1, U2, U3, U4 = (f"https://example.test/pull/{n}" for n in (1, 2, 3, 4))
+
+
+class PullRequestStateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "gh").write_text(FAKE_GH_VIEW)
+        (self.bin / "gh").chmod(0o755)
+        self.calls = self.tmp / "calls.jsonl"
+        self.enterContext(mock.patch.dict(os.environ, {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "GH_CALLS": str(self.calls)}))
+
+    def ask(self, answers, urls):
+        with mock.patch.dict(os.environ, {"GH_STATES": json.dumps(answers)}):
+            return promote.pull_request_states(self.tmp, urls)
+
+    def test_merged_closed_and_open(self):
+        got = self.ask({U1: '{"state": "MERGED"}', U2: '{"state": "CLOSED"}', U3: '{"state": "OPEN"}'}, [U1, U2, U3])
+        self.assertEqual(got, ({U1: "merged", U2: "closed", U3: "open"}, None))
+
+    def test_a_failure_or_an_odd_answer_is_a_problem_and_the_rest_are_read(self):
+        states, problem = self.ask({U1: '{"state": "MERGED"}', U2: "not json", U3: '{"state": "DRAFT"}'},
+                                   [U1, U2, U3, U4])
+        self.assertEqual(states, {U1: "merged"})
+        self.assertIn(U2, problem)
+        self.assertIn("3 of 4", problem)
+
+    def test_nothing_to_ask_calls_nothing(self):
+        self.assertEqual(self.ask({}, []), ({}, None))
+        self.assertFalse(self.calls.exists())
+
+    def test_without_gh(self):
+        with mock.patch.dict(os.environ, {"PATH": str(self.tmp / "empty")}):
+            self.assertEqual(promote.pull_request_states(self.tmp, [U1]), ({}, "gh is not installed"))

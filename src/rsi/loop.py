@@ -219,6 +219,38 @@ def _runs(layout: Layout) -> list[RunState]:
     return found
 
 
+def _mark_pull_requests(proj: projects.Project, memory: dict) -> bool:
+    """Record in the memory what became of each kept edit's pull request. True if anything changed.
+
+    Only for an external project: its edits reach the base branch only through those pull requests,
+    so an attempt the memory calls accepted may never have been merged. A merged one is not asked again.
+    """
+    if not proj.external:
+        return False
+    attempts = {(a["run"], a["round"]): a for p in memory["problems"] for a in p["attempts"]}
+    wanted: dict[tuple[str, int], str] = {}
+    for st in _runs(proj.layout):
+        promoted = st.promoted or {}
+        if promoted.get("url"):  # one pull request for the whole run
+            opened = [(key, promoted["url"]) for key in attempts if key[0] == st.run]
+        else:
+            opened = [((st.run, r.get("round")), r.get("url")) for r in promoted.get("prs") or []
+                      if isinstance(r, dict)]
+        for key, url in opened:
+            attempt = attempts.get(key)
+            if url and attempt is not None and (attempt.get("pull_request") or {}).get("state") != "merged":
+                wanted[key] = url
+    states, problem = promote_mod.pull_request_states(proj.repo, sorted(set(wanted.values())))
+    if problem:
+        _say(f"warning: could not read the state of {problem}; the memory does not say whether those "
+             "edits were merged")
+    changed = False
+    for (run, round_no), url in sorted(wanted.items()):
+        if url in states:
+            changed = sim.set_pull_request(memory, run, round_no, url, states[url]) or changed
+    return changed
+
+
 def find_unfinished(layout: Layout) -> RunState | None:
     return next((st for st in _runs(layout) if st.status in ("running", "error")), None)
 
@@ -281,6 +313,8 @@ def _start(proj: projects.Project, from_ref: str | None, rounds: int | None, now
     label = tasks.benchmark_label(cfg.benchmark, layout)
     sim_path = layout.sim_file if proj.external else main_wt / SIM_PATH
     memory = _read_sim(sim_path)
+    if _mark_pull_requests(proj, memory):
+        sim.save(sim_path, memory)
     last = sim.latest_attempt(memory)
     if last and last["domain"] != {"benchmark": label, "model": cfg.model}:
         sim.add_hop(memory, {

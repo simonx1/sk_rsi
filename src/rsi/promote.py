@@ -325,3 +325,42 @@ def _promote_per_edit(project: Path, st: RunState, cfg: Config, memory: dict, sc
     if manual:
         result["manual"] = manual
     return result
+
+
+# --- what became of the pull requests -----------------------------------------
+
+PR_STATES = ("merged", "closed", "open")
+
+
+def pull_request_states(project: Path, urls: list[str]) -> tuple[dict[str, str], str | None]:
+    """Ask the forge what became of these pull requests: merged, closed or open.
+
+    Returns the states it could read, and a problem when it could not read some, naming the first.
+    """
+    if not urls:
+        return {}, None
+    if shutil.which("gh") is None:
+        return {}, "gh is not installed"
+    states: dict[str, str] = {}
+    first: str | None = None
+    for url in urls:
+        try:
+            done = subprocess.run(["gh", "pr", "view", url, "--json", "state"], cwd=str(project),
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            first = first or f"{url}: {error}"
+            continue
+        state = None
+        if done.returncode == 0:
+            try:
+                state = str(json.loads(done.stdout).get("state", "")).lower()
+            except (ValueError, AttributeError):
+                state = None
+        if state in PR_STATES:
+            states[url] = state
+        else:
+            detail = (done.stderr.strip() if done.returncode else f"unexpected answer {done.stdout.strip()!r}")[-200:]
+            first = first or f"{url}: {detail}"
+    if len(states) == len(urls):
+        return states, None
+    return states, f"{len(urls) - len(states)} of {len(urls)} pull requests (first: {first})"

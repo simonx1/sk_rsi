@@ -30,6 +30,12 @@ class ProposerPromptTest(unittest.TestCase):
         text = self.build()
         self.assertIn(json.dumps(MEMORY, indent=2), text)
 
+    def test_says_what_a_pull_request_state_means(self):
+        text = self.build()
+        self.assertIn("`pull_request`", text)
+        self.assertIn("`merged`", text)
+        self.assertIn("is not in the code", text)
+
     def test_carries_all_eight_rules(self):
         text = self.build()
         self.assertEqual(len(prompts.SIM_RULES), 8)
